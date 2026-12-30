@@ -276,6 +276,14 @@ export async function initDatabase() {
     `ALTER TABLE activity_logs ADD COLUMN IF NOT EXISTS platform    TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_activity_logs_agent2  ON activity_logs(agent_id)`,
     `CREATE INDEX IF NOT EXISTS idx_activity_logs_time2   ON activity_logs(created_at DESC)`,
+    `ALTER TABLE loan_cases ADD COLUMN IF NOT EXISTS perf_status TEXT`,
+    `ALTER TABLE loan_cases ADD COLUMN IF NOT EXISTS perf_rollback_yn BOOLEAN`,
+    `UPDATE loan_cases SET perf_status = COALESCE(status, 'Unpaid'), perf_rollback_yn = rollback_yn WHERE perf_status IS NULL`,
+    `ALTER TABLE loan_cases ALTER COLUMN perf_status SET DEFAULT 'Unpaid'`,
+    `ALTER TABLE bkt_cases ADD COLUMN IF NOT EXISTS perf_status TEXT`,
+    `ALTER TABLE bkt_cases ADD COLUMN IF NOT EXISTS perf_rollback_yn BOOLEAN`,
+    `UPDATE bkt_cases SET perf_status = COALESCE(status, 'Unpaid'), perf_rollback_yn = rollback_yn WHERE perf_status IS NULL`,
+    `ALTER TABLE bkt_cases ALTER COLUMN perf_status SET DEFAULT 'Unpaid'`,
   ];
 
   for (const sql of migrations) {
@@ -400,7 +408,7 @@ export async function getTelecallerStats() {
   // Overall (all-time) case ownership + status split per telecaller.
   const cases = await query(
     `SELECT
-        lc.id, lc.status, fa.assigned_telecaller_id AS telecaller_id
+        lc.id, CASE WHEN lc.perf_status = 'Paid' THEN 'Paid' WHEN lc.status = 'Paid' THEN 'Unpaid' ELSE lc.status END AS status, fa.assigned_telecaller_id AS telecaller_id
      FROM loan_cases lc
      JOIN fos_agents fa ON lc.agent_id = fa.id
      WHERE fa.assigned_telecaller_id IS NOT NULL
@@ -408,7 +416,7 @@ export async function getTelecallerStats() {
      UNION ALL
 
      SELECT
-        bc.id, bc.status, fa.assigned_telecaller_id AS telecaller_id
+        bc.id, CASE WHEN bc.perf_status = 'Paid' THEN 'Paid' WHEN bc.status = 'Paid' THEN 'Unpaid' ELSE bc.status END AS status, fa.assigned_telecaller_id AS telecaller_id
      FROM bkt_cases bc
      JOIN fos_agents fa ON bc.agent_id = fa.id
      WHERE fa.assigned_telecaller_id IS NOT NULL`
@@ -704,12 +712,12 @@ export async function updateAgentPassword(agentId: number, newPassword: string) 
 export async function getAgentStats(agentId: number) {
   const cases = await getLoanCasesByAgent(agentId);
   const total = cases.length;
-  const paid = cases.filter((c: any) => c.status === "Paid").length;
-  const notProcess = cases.filter((c: any) => c.status === "Unpaid").length;
+  const paid = cases.filter((c: any) => c.perf_status === "Paid").length;
+  const notProcess = cases.filter((c: any) => c.perf_status !== "Paid" && (c.status === "Unpaid" || c.status === "Paid")).length;
   const today = new Date().toISOString().split("T")[0];
-  const ptp = cases.filter((c: any) => c.status === "PTP").length;
+  const ptp = cases.filter((c: any) => c.perf_status !== "Paid" && c.status === "PTP").length;
   const todayCollections = cases.filter((c: any) => {
-    if (c.status !== "Paid" || !c.feedback_date) return false;
+    if (c.perf_status !== "Paid" || !c.feedback_date) return false;
     return String(c.feedback_date).startsWith(today);
   });
   return { total, paid, notProcess, ptp, todayCollections };
@@ -719,9 +727,9 @@ export async function getAllAgentStats() {
   const result = await query(
     `SELECT fa.id, fa.name, fa.username, fa.role,
        COUNT(lc.id)::int                                      AS total,
-       COUNT(lc.id) FILTER (WHERE lc.status='Paid')::int     AS paid,
-       COUNT(lc.id) FILTER (WHERE lc.status='Unpaid')::int   AS "notProcess",
-       COUNT(lc.id) FILTER (WHERE lc.status='PTP')::int      AS ptp
+       COUNT(lc.id) FILTER (WHERE lc.perf_status='Paid')::int     AS paid,
+       COUNT(lc.id) FILTER (WHERE ((lc.status='Unpaid' OR lc.status='Paid') AND lc.perf_status<>'Paid'))::int   AS "notProcess",
+       COUNT(lc.id) FILTER (WHERE lc.status='PTP' AND lc.perf_status<>'Paid')::int      AS ptp
      FROM fos_agents fa
      LEFT JOIN loan_cases lc ON lc.agent_id = fa.id
      WHERE fa.role = 'fos'
@@ -729,9 +737,9 @@ export async function getAllAgentStats() {
      UNION ALL
      SELECT 0 AS id, 'Unassigned' AS name, '' AS username, 'fos' AS role,
        COUNT(*)::int                                          AS total,
-       COUNT(*) FILTER (WHERE status='Paid')::int            AS paid,
-       COUNT(*) FILTER (WHERE status='Unpaid')::int          AS "notProcess",
-       COUNT(*) FILTER (WHERE status='PTP')::int             AS ptp
+       COUNT(*) FILTER (WHERE perf_status='Paid')::int            AS paid,
+       COUNT(*) FILTER (WHERE ((status='Unpaid' OR status='Paid') AND perf_status<>'Paid'))::int          AS "notProcess",
+       COUNT(*) FILTER (WHERE status='PTP' AND perf_status<>'Paid')::int             AS ptp
      FROM loan_cases
      WHERE agent_id IS NULL
      HAVING COUNT(*) > 0
@@ -770,11 +778,11 @@ export async function upsertLoanCase(data: {
       emi_amount, emi_due, cbc, lpp, cbc_lpp, rollback, clearance,
       first_emi_due_date, loan_maturity_date, tenor, pro, status,
       latest_feedback, feedback_comments, ptp_date, telecaller_ptp_date, rollback_yn,
-      company_name, coll_amount, rec_date, remark
+      company_name, coll_amount, rec_date, remark, perf_status, perf_rollback_yn
     ) VALUES (
       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
       $15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,
-      $32,$33,$34,$35
+      $32,$33,$34,$35,$26,$31
     )
     ON CONFLICT (loan_no) DO UPDATE SET
       agent_id            = EXCLUDED.agent_id,
@@ -806,6 +814,8 @@ export async function upsertLoanCase(data: {
       -- as the file actually carries a value for that column ($36 / $37).
       status = CASE WHEN $36::boolean THEN EXCLUDED.status ELSE loan_cases.status END,
       rollback_yn = CASE WHEN $37::boolean THEN EXCLUDED.rollback_yn ELSE loan_cases.rollback_yn END,
+      perf_status = CASE WHEN $36::boolean THEN EXCLUDED.perf_status ELSE loan_cases.perf_status END,
+      perf_rollback_yn = CASE WHEN $37::boolean THEN EXCLUDED.perf_rollback_yn ELSE loan_cases.perf_rollback_yn END,
       telecaller_ptp_date = EXCLUDED.telecaller_ptp_date,
       -- Detail feedback comes ONLY from the allocation file. If the file has no
       -- Detail Feedback column (or the cell is blank) this is NULL, so old
@@ -881,11 +891,11 @@ export async function upsertBktCase(data: any) {
        pos, asset_name, asset_make, registration_no, engine_no, chassis_no,
        emi_amount, emi_due, cbc, lpp, cbc_lpp, rollback, clearance,
        first_emi_due_date, loan_maturity_date, tenor, pro, status, ptp_date, telecaller_ptp_date,
-       rec_date, remark, rollback_yn
+       rec_date, remark, rollback_yn, perf_status, perf_rollback_yn
      ) VALUES (
        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
        $15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,
-       $35,$36,$37
+       $35,$36,$37,COALESCE($32,'Unpaid'),$37
      )
      ON CONFLICT (loan_no) DO UPDATE SET
        case_category = EXCLUDED.case_category,
@@ -922,6 +932,8 @@ export async function upsertBktCase(data: any) {
        -- Feedback text / extra numbers stay telecaller-owned.
        status = CASE WHEN $38::boolean THEN EXCLUDED.status ELSE bkt_cases.status END,
        rollback_yn = CASE WHEN $39::boolean THEN EXCLUDED.rollback_yn ELSE bkt_cases.rollback_yn END,
+       perf_status = CASE WHEN $38::boolean THEN EXCLUDED.perf_status ELSE bkt_cases.perf_status END,
+       perf_rollback_yn = CASE WHEN $39::boolean THEN EXCLUDED.perf_rollback_yn ELSE bkt_cases.perf_rollback_yn END,
        telecaller_ptp_date = EXCLUDED.telecaller_ptp_date,
        rec_date = EXCLUDED.rec_date,
        remark = EXCLUDED.remark
