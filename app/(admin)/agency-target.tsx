@@ -363,7 +363,7 @@ export default function AgencyTargetScreen() {
       const pos = parseFloat(c.pos || 0);
       map[bktRaw].totalPOS  += pos;
       map[bktRaw].caseCount += 1;
-      if (c.status === "Paid")     { map[bktRaw].paidPOS += pos; map[bktRaw].paidCount += 1; }
+      if (c.perf_status === "Paid")     { map[bktRaw].paidPOS += pos; map[bktRaw].paidCount += 1; }
       else if (c.status === "PTP") { map[bktRaw].ptpPOS  += pos; }
       else                         { map[bktRaw].unpaidPOS += pos; }
       if (c.rollback_yn === true || c.rollback_yn === "true" || c.rollback_yn === "t") {
