@@ -539,14 +539,14 @@ async function recalcBktPerfFromAllocation(): Promise<void> {
   const result = await storage.query(`
     SELECT lc.agent_id, fa.name AS fos_name,
       CASE lc.bkt WHEN 1 THEN 'bkt1' WHEN 2 THEN 'bkt2' WHEN 3 THEN 'bkt3' ELSE NULL END AS bkt_key,
-      COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid' OR (lc.clearance IS NOT NULL AND lc.clearance::numeric>0)),0) AS pos_paid,
-      COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status!='Paid' AND (lc.clearance IS NULL OR lc.clearance::numeric=0)),0) AS pos_unpaid,
+      COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid' OR (lc.clearance IS NOT NULL AND lc.clearance::numeric>0)),0) AS pos_paid,
+      COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status!='Paid' AND (lc.clearance IS NULL OR lc.clearance::numeric=0)),0) AS pos_unpaid,
       COALESCE(SUM(lc.pos::numeric),0) AS pos_grand_total,
-      COUNT(*) FILTER (WHERE lc.status='Paid' OR (lc.clearance IS NOT NULL AND lc.clearance::numeric>0))::int AS count_paid,
-      COUNT(*) FILTER (WHERE lc.status!='Paid' AND (lc.clearance IS NULL OR lc.clearance::numeric=0))::int AS count_unpaid,
+      COUNT(*) FILTER (WHERE lc.perf_status='Paid' OR (lc.clearance IS NOT NULL AND lc.clearance::numeric>0))::int AS count_paid,
+      COUNT(*) FILTER (WHERE lc.perf_status!='Paid' AND (lc.clearance IS NULL OR lc.clearance::numeric=0))::int AS count_unpaid,
       COUNT(*)::int AS count_total,
-      COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn=true),0) AS rollback_paid,
-      COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn IS DISTINCT FROM true),0) AS rollback_unpaid,
+      COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn=true),0) AS rollback_paid,
+      COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn IS DISTINCT FROM true),0) AS rollback_unpaid,
       COALESCE(SUM(lc.pos::numeric),0) AS rollback_grand_total
     FROM loan_cases lc JOIN fos_agents fa ON fa.id=lc.agent_id
     WHERE lc.bkt IS NOT NULL AND lc.agent_id IS NOT NULL AND UPPER(COALESCE(lc.pro,'')) = 'TW'
@@ -1283,9 +1283,9 @@ app.get("/api/companies", requireAuth, async (req, res) => {
     const result = await storage.query(
       `SELECT
          COUNT(*)::int                                           AS total,
-         COUNT(*) FILTER (WHERE status = 'Paid')::int           AS paid,
-         COUNT(*) FILTER (WHERE status = 'PTP')::int            AS ptp,
-         COUNT(*) FILTER (WHERE status NOT IN ('Paid','PTP'))::int AS "notProcess"
+         COUNT(*) FILTER (WHERE perf_status = 'Paid')::int           AS paid,
+         COUNT(*) FILTER (WHERE status='PTP' AND perf_status<>'Paid')::int            AS ptp,
+         COUNT(*) FILTER (WHERE perf_status<>'Paid' AND status<>'PTP')::int AS "notProcess"
        FROM loan_cases
        WHERE agent_id = $1 AND company_name = $2`,
       [agentId, company],
@@ -1467,9 +1467,9 @@ app.get("/api/tomorrow-ptp", requireAuth, async (req, res) => {
           fa.id,
           fa.name,
           COUNT(lc.id)::int                                     AS total,
-          COUNT(lc.id) FILTER (WHERE lc.status='Paid')::int     AS paid,
-          COUNT(lc.id) FILTER (WHERE lc.status='PTP')::int      AS ptp,
-          COUNT(lc.id) FILTER (WHERE lc.status NOT IN ('Paid','PTP'))::int AS "notProcess"
+          COUNT(lc.id) FILTER (WHERE lc.perf_status='Paid')::int     AS paid,
+          COUNT(lc.id) FILTER (WHERE lc.status='PTP' AND lc.perf_status<>'Paid')::int      AS ptp,
+          COUNT(lc.id) FILTER (WHERE lc.perf_status<>'Paid' AND lc.status<>'PTP')::int AS "notProcess"
         FROM fos_agents fa
         LEFT JOIN loan_cases lc ON lc.agent_id = fa.id AND lc.company_name = $1
         WHERE fa.role = 'fos'
@@ -1524,7 +1524,7 @@ app.get("/api/admin/companies", requireAuth, async (req, res) => {
     const result = await storage.query(
       `SELECT
         lc.id, lc.loan_no, lc.app_id, lc.customer_name, lc.status,
-        lc.pos::numeric AS pos, lc.bkt::text AS bkt,
+        lc.pos::numeric AS pos, lc.bkt::text AS bkt, lc.perf_status,
         lc.mobile_no, lc.address, lc.reference_address,
         lc.latest_feedback, lc.feedback_code, lc.feedback_comments,
         lc.feedback_date, lc.monthly_feedback,
@@ -1550,7 +1550,7 @@ app.get("/api/admin/companies", requireAuth, async (req, res) => {
 
        SELECT
         bc.id, bc.loan_no, bc.app_id, bc.customer_name, bc.status,
-        bc.pos::numeric AS pos, bc.case_category AS bkt,
+        bc.pos::numeric AS pos, bc.case_category AS bkt, bc.perf_status,
         bc.mobile_no, bc.address, bc.reference_address,
         bc.latest_feedback, bc.feedback_code, bc.feedback_comments,
         bc.feedback_date, bc.monthly_feedback,
@@ -2582,6 +2582,8 @@ res.json({
           const loanUpdate = await storage.query(
             `UPDATE loan_cases SET
                status         = 'Paid',
+               perf_status    = 'Paid',
+               perf_rollback_yn = CASE WHEN rollback IS NOT NULL AND rollback::numeric > 0 THEN true ELSE perf_rollback_yn END,
                rollback_yn    = CASE WHEN rollback IS NOT NULL AND rollback::numeric > 0 THEN true ELSE rollback_yn END,
                remark         = 'COLL',
                rec_date       = COALESCE($2, rec_date),
@@ -2597,6 +2599,8 @@ res.json({
           const bktUpdate = await storage.query(
             `UPDATE bkt_cases SET
                status         = 'Paid',
+               perf_status    = 'Paid',
+               perf_rollback_yn = CASE WHEN rollback IS NOT NULL AND rollback::numeric > 0 THEN true ELSE perf_rollback_yn END,
                rollback_yn    = CASE WHEN rollback IS NOT NULL AND rollback::numeric > 0 THEN true ELSE rollback_yn END,
                remark         = 'COLL',
                rec_date       = COALESCE($2, rec_date),
@@ -3087,26 +3091,26 @@ res.json({
             WHEN 2 THEN 'bkt2'
             WHEN 3 THEN 'bkt3'
           END AS bkt,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'), 0)  AS pos_paid,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status!='Paid'), 0) AS pos_unpaid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'), 0)  AS pos_paid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status!='Paid'), 0) AS pos_unpaid,
           COALESCE(SUM(lc.pos::numeric), 0)                                   AS pos_grand_total,
           CASE WHEN COALESCE(SUM(lc.pos::numeric),0) > 0
-               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'),0) / SUM(lc.pos::numeric)) * 100, 2)
+               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'),0) / SUM(lc.pos::numeric)) * 100, 2)
                ELSE 0 END                                                      AS pos_percentage,
-          COUNT(*) FILTER (WHERE lc.status='Paid')::int  AS count_paid,
-          COUNT(*) FILTER (WHERE lc.status!='Paid')::int AS count_unpaid,
+          COUNT(*) FILTER (WHERE lc.perf_status='Paid')::int  AS count_paid,
+          COUNT(*) FILTER (WHERE lc.perf_status!='Paid')::int AS count_unpaid,
           COUNT(*)::int                                   AS count_total,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn=true), 0)                   AS rollback_paid,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn IS DISTINCT FROM true), 0)  AS rollback_unpaid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn=true), 0)                   AS rollback_paid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn IS DISTINCT FROM true), 0)  AS rollback_unpaid,
           COALESCE(SUM(lc.pos::numeric), 0)                                                       AS rollback_grand_total,
           CASE WHEN COALESCE(SUM(lc.pos::numeric),0) > 0
-               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn=true),0) / SUM(lc.pos::numeric)) * 100, 2)
+               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn=true),0) / SUM(lc.pos::numeric)) * 100, 2)
                ELSE 0 END AS rollback_percentage,
           -- Actual cash collected: prefer coll_amount when available, else POS of paid cases
           CASE
-            WHEN COALESCE(SUM(lc.coll_amount::numeric) FILTER (WHERE lc.status='Paid'), 0) > 0
-            THEN COALESCE(SUM(lc.coll_amount::numeric) FILTER (WHERE lc.status='Paid'), 0)
-            ELSE COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'), 0)
+            WHEN COALESCE(SUM(lc.coll_amount::numeric) FILTER (WHERE lc.perf_status='Paid'), 0) > 0
+            THEN COALESCE(SUM(lc.coll_amount::numeric) FILTER (WHERE lc.perf_status='Paid'), 0)
+            ELSE COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'), 0)
           END AS collected_amount
         FROM loan_cases lc
         JOIN fos_agents fa ON fa.id = lc.agent_id
@@ -3139,26 +3143,26 @@ res.json({
             WHEN 2 THEN 'bkt2'
             WHEN 3 THEN 'bkt3'
           END AS bkt,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'), 0)  AS pos_paid,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status!='Paid'), 0) AS pos_unpaid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'), 0)  AS pos_paid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status!='Paid'), 0) AS pos_unpaid,
           COALESCE(SUM(lc.pos::numeric), 0)                                   AS pos_grand_total,
           CASE WHEN COALESCE(SUM(lc.pos::numeric),0) > 0
-               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'),0) / SUM(lc.pos::numeric)) * 100, 2)
+               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'),0) / SUM(lc.pos::numeric)) * 100, 2)
                ELSE 0 END                                                      AS pos_percentage,
-          COUNT(*) FILTER (WHERE lc.status='Paid')::int  AS count_paid,
-          COUNT(*) FILTER (WHERE lc.status!='Paid')::int AS count_unpaid,
+          COUNT(*) FILTER (WHERE lc.perf_status='Paid')::int  AS count_paid,
+          COUNT(*) FILTER (WHERE lc.perf_status!='Paid')::int AS count_unpaid,
           COUNT(*)::int                                   AS count_total,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn=true), 0)                   AS rollback_paid,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn IS DISTINCT FROM true), 0)  AS rollback_unpaid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn=true), 0)                   AS rollback_paid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn IS DISTINCT FROM true), 0)  AS rollback_unpaid,
           COALESCE(SUM(lc.pos::numeric), 0)                                                       AS rollback_grand_total,
           CASE WHEN COALESCE(SUM(lc.pos::numeric),0) > 0
-               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn=true),0) / SUM(lc.pos::numeric)) * 100, 2)
+               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn=true),0) / SUM(lc.pos::numeric)) * 100, 2)
                ELSE 0 END AS rollback_percentage,
           -- Actual cash collected: prefer coll_amount when available, else POS of paid cases
           CASE
-            WHEN COALESCE(SUM(lc.coll_amount::numeric) FILTER (WHERE lc.status='Paid'), 0) > 0
-            THEN COALESCE(SUM(lc.coll_amount::numeric) FILTER (WHERE lc.status='Paid'), 0)
-            ELSE COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'), 0)
+            WHEN COALESCE(SUM(lc.coll_amount::numeric) FILTER (WHERE lc.perf_status='Paid'), 0) > 0
+            THEN COALESCE(SUM(lc.coll_amount::numeric) FILTER (WHERE lc.perf_status='Paid'), 0)
+            ELSE COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'), 0)
           END AS collected_amount
         FROM loan_cases lc
         JOIN fos_agents fa ON fa.id = lc.agent_id
@@ -3197,22 +3201,22 @@ app.get("/api/bkt-tw-collection-summary", requireAuth, async (req, res) => {
     const result = await storage.query(
       `SELECT
          bkt_key AS case_category,
-         COUNT(*) FILTER (WHERE status = 'Paid')::int AS count_paid,
+         COUNT(*) FILTER (WHERE perf_status = 'Paid')::int AS count_paid,
          COUNT(*)::int                                 AS count_total,
          COALESCE(SUM(pos::numeric), 0)               AS amount_total,
          -- Prefer coll_amount from allocation import; fall back to POS of Paid cases
          CASE
            WHEN COALESCE(SUM(coll_amount::numeric), 0) > 0
            THEN SUM(coll_amount::numeric)
-           ELSE COALESCE(SUM(pos::numeric) FILTER (WHERE status = 'Paid'), 0)
+           ELSE COALESCE(SUM(pos::numeric) FILTER (WHERE perf_status = 'Paid'), 0)
          END AS amount_collected
        FROM (
-         SELECT 'bkt' || bkt::text AS bkt_key, pos, status, coll_amount
+         SELECT 'bkt' || bkt::text AS bkt_key, pos, perf_status, coll_amount
          FROM loan_cases
          WHERE agent_id = $1 AND bkt IN (1, 2, 3) AND pos IS NOT NULL
            AND UPPER(COALESCE(pro,'')) = 'TW' ${companyFilter}
          UNION ALL
-         SELECT case_category AS bkt_key, pos, status, NULL::numeric AS coll_amount
+         SELECT case_category AS bkt_key, pos, perf_status, NULL::numeric AS coll_amount
          FROM bkt_cases
          WHERE agent_id = $1 AND case_category IN ('bkt1','bkt2','bkt3') AND pos IS NOT NULL
            AND UPPER(COALESCE(pro,'')) = 'TW'
@@ -3235,20 +3239,20 @@ app.get("/api/bkt-perf-summary", requireAuth, async (req, res) => {
       const result = await storage.query(`
         SELECT
           CASE lc.bkt WHEN 1 THEN 'bkt1' WHEN 2 THEN 'bkt2' WHEN 3 THEN 'bkt3' END AS bkt,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'),  0) AS pos_paid,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status<>'Paid'), 0) AS pos_unpaid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'),  0) AS pos_paid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status<>'Paid'), 0) AS pos_unpaid,
           COALESCE(SUM(lc.pos::numeric), 0)                                  AS pos_grand_total,
           CASE WHEN COALESCE(SUM(lc.pos::numeric),0) > 0
-               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'),0) / SUM(lc.pos::numeric)) * 100, 2)
+               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'),0) / SUM(lc.pos::numeric)) * 100, 2)
                ELSE 0 END                                                    AS pos_percentage,
-          COUNT(*) FILTER (WHERE lc.status='Paid')::int                      AS count_paid,
-          COUNT(*) FILTER (WHERE lc.status<>'Paid')::int                     AS count_unpaid,
+          COUNT(*) FILTER (WHERE lc.perf_status='Paid')::int                      AS count_paid,
+          COUNT(*) FILTER (WHERE lc.perf_status<>'Paid')::int                     AS count_unpaid,
           COUNT(*)::int                                                       AS count_total,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn=true), 0)                  AS rollback_paid,
-          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn IS DISTINCT FROM true), 0) AS rollback_unpaid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn=true), 0)                  AS rollback_paid,
+          COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn IS DISTINCT FROM true), 0) AS rollback_unpaid,
           COALESCE(SUM(lc.pos::numeric), 0)                                                      AS rollback_grand_total,
           CASE WHEN COALESCE(SUM(lc.pos::numeric),0) > 0
-               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn=true),0) / SUM(lc.pos::numeric)) * 100, 2)
+               THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn=true),0) / SUM(lc.pos::numeric)) * 100, 2)
                ELSE 0 END AS rollback_percentage
         FROM loan_cases lc
         WHERE lc.agent_id = $1
@@ -3277,20 +3281,20 @@ app.get("/api/bkt-perf-summary", requireAuth, async (req, res) => {
     const result = await storage.query(`
       SELECT
         CASE lc.bkt WHEN 1 THEN 'bkt1' WHEN 2 THEN 'bkt2' WHEN 3 THEN 'bkt3' END AS bkt,
-        COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'),  0) AS pos_paid,
-        COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status<>'Paid'), 0) AS pos_unpaid,
+        COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'),  0) AS pos_paid,
+        COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status<>'Paid'), 0) AS pos_unpaid,
         COALESCE(SUM(lc.pos::numeric), 0)                                  AS pos_grand_total,
         CASE WHEN COALESCE(SUM(lc.pos::numeric),0) > 0
-             THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'),0) / SUM(lc.pos::numeric)) * 100, 2)
+             THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'),0) / SUM(lc.pos::numeric)) * 100, 2)
              ELSE 0 END                                                    AS pos_percentage,
-        COUNT(*) FILTER (WHERE lc.status='Paid')::int                      AS count_paid,
-        COUNT(*) FILTER (WHERE lc.status<>'Paid')::int                     AS count_unpaid,
+        COUNT(*) FILTER (WHERE lc.perf_status='Paid')::int                      AS count_paid,
+        COUNT(*) FILTER (WHERE lc.perf_status<>'Paid')::int                     AS count_unpaid,
         COUNT(*)::int                                                       AS count_total,
-        COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn=true), 0)                  AS rollback_paid,
-        COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn IS DISTINCT FROM true), 0) AS rollback_unpaid,
+        COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn=true), 0)                  AS rollback_paid,
+        COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn IS DISTINCT FROM true), 0) AS rollback_unpaid,
         COALESCE(SUM(lc.pos::numeric), 0)                                                      AS rollback_grand_total,
         CASE WHEN COALESCE(SUM(lc.pos::numeric),0) > 0
-             THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.rollback_yn=true),0) / SUM(lc.pos::numeric)) * 100, 2)
+             THEN ROUND((COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_rollback_yn=true),0) / SUM(lc.pos::numeric)) * 100, 2)
              ELSE 0 END AS rollback_percentage
       FROM loan_cases lc
       WHERE lc.agent_id = $1
@@ -3366,16 +3370,6 @@ app.post("/api/admin/reset-monthly-feedback/case/:caseId", requireAdmin, async (
       if (!old) return res.status(404).json({ message: "Case not found" });
       const ynVal = rollback_yn === true || rollback_yn === "true" ? true : rollback_yn === false || rollback_yn === "false" ? false : null;
       await storage.query(`UPDATE ${tbl} SET status=$1, rollback_yn=$2, updated_at=NOW() WHERE id=$3`, [status, ynVal, caseId]);
-      if (old.bkt_key && old.agent_id && (old.pro || "").toUpperCase() === 'TW') {
-        const pos = parseFloat(old.pos) || 0;
-        const bktKey = table === "bkt" ? old.bkt_key.toLowerCase().replace(/\s+/g, "") : `bkt${old.bkt_key}`;
-        const wasPaid = old.status === "Paid"; const nowPaid = status === "Paid";
-        const wasRb = old.rollback_yn === true; const nowRb = ynVal === true;
-        const dPos = !wasPaid && nowPaid ? pos : wasPaid && !nowPaid ? -pos : 0;
-        const dCount = !wasPaid && nowPaid ? 1 : wasPaid && !nowPaid ? -1 : 0;
-        const dRb = !wasRb && nowRb ? pos : wasRb && !nowRb ? -pos : 0;
-        await storage.applyBktPerfDelta(old.agent_id, bktKey, dPos, -dPos, dCount, -dCount, dRb, -dRb);
-      }
       if (old.agent_id) {
         const agentRow = await storage.query("SELECT push_token FROM fos_agents WHERE id=$1", [old.agent_id]);
         const playerId = agentRow.rows[0]?.push_token;
@@ -3435,7 +3429,7 @@ app.post("/api/admin/reset-monthly-feedback/case/:caseId", requireAdmin, async (
       const agents = await storage.query(`SELECT id, push_token FROM fos_agents WHERE role='fos' AND push_token IS NOT NULL AND push_token<>''`);
       let sent = 0;
       for (const agent of agents.rows) {
-        const statsResult = await storage.query(`SELECT COUNT(*) FILTER (WHERE status='Paid')::int AS paid_count, COUNT(*) FILTER (WHERE status='Unpaid')::int AS unpaid_count, COUNT(*) FILTER (WHERE status='PTP')::int AS ptp_count, COUNT(*)::int AS total FROM (SELECT status FROM loan_cases WHERE agent_id=$1 UNION ALL SELECT status FROM bkt_cases WHERE agent_id=$1) t`, [agent.id]);
+        const statsResult = await storage.query(`SELECT COUNT(*) FILTER (WHERE perf_status='Paid')::int AS paid_count, COUNT(*) FILTER (WHERE ((status='Unpaid' OR status='Paid') AND perf_status<>'Paid'))::int AS unpaid_count, COUNT(*) FILTER (WHERE status='PTP' AND perf_status<>'Paid')::int AS ptp_count, COUNT(*)::int AS total FROM (SELECT status, perf_status FROM loan_cases WHERE agent_id=$1 UNION ALL SELECT status, perf_status FROM bkt_cases WHERE agent_id=$1) t`, [agent.id]);
         const s = statsResult.rows[0]; const total = parseInt(s?.total || "0", 10); if (total === 0) continue;
         const r = await sendPush(agent.push_token, "📊 End of Day Summary", `Today: ✅ ${s.paid_count} Paid | 🔄 ${s.ptp_count} PTP | ❌ ${s.unpaid_count} Unpaid out of ${total} cases.`, { screen: "dashboard", type: "daily_summary" });
         if (r.ok) sent++;
@@ -3580,7 +3574,7 @@ app.post("/api/admin/reset-monthly-feedback/case/:caseId", requireAdmin, async (
           const perfResult = await storage.query(
             `SELECT
                CASE lc.bkt WHEN 1 THEN 'bkt1' WHEN 2 THEN 'bkt2' WHEN 3 THEN 'bkt3' END AS bkt,
-               COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.status='Paid'), 0)  AS pos_paid,
+               COALESCE(SUM(lc.pos::numeric) FILTER (WHERE lc.perf_status='Paid'), 0)  AS pos_paid,
                COALESCE(SUM(lc.pos::numeric), 0)                                   AS pos_grand_total
              FROM loan_cases lc
              WHERE lc.agent_id = $1
@@ -4795,21 +4789,21 @@ async function recalcBktPerfSummary(agentId: number, bktNorm: string): Promise<v
   // Aggregate POS from both loan_cases and bkt_cases for this agent+bkt
   const agg = await storage.query(`
     SELECT
-      COALESCE(SUM(pos::numeric) FILTER (WHERE status = 'Paid'),  0) AS pos_paid,
-      COALESCE(SUM(pos::numeric) FILTER (WHERE status <> 'Paid'), 0) AS pos_unpaid,
+      COALESCE(SUM(pos::numeric) FILTER (WHERE perf_status = 'Paid'),  0) AS pos_paid,
+      COALESCE(SUM(pos::numeric) FILTER (WHERE perf_status <> 'Paid'), 0) AS pos_unpaid,
       COALESCE(SUM(pos::numeric), 0)                                  AS pos_grand_total,
-      COUNT(*) FILTER (WHERE status = 'Paid')::int                    AS count_paid,
-      COUNT(*) FILTER (WHERE status <> 'Paid')::int                   AS count_unpaid,
+      COUNT(*) FILTER (WHERE perf_status = 'Paid')::int                    AS count_paid,
+      COUNT(*) FILTER (WHERE perf_status <> 'Paid')::int                   AS count_unpaid,
       COUNT(*)::int                                                    AS count_total,
-      COALESCE(SUM(pos::numeric) FILTER (WHERE rollback_yn = true), 0)                  AS rollback_paid,
-      COALESCE(SUM(pos::numeric) FILTER (WHERE rollback_yn IS DISTINCT FROM true), 0)   AS rollback_unpaid,
+      COALESCE(SUM(pos::numeric) FILTER (WHERE perf_rollback_yn = true), 0)                  AS rollback_paid,
+      COALESCE(SUM(pos::numeric) FILTER (WHERE perf_rollback_yn IS DISTINCT FROM true), 0)   AS rollback_unpaid,
       COALESCE(SUM(pos::numeric), 0)                                                     AS rollback_grand_total
     FROM (
-      SELECT pos, status, rollback_yn
+      SELECT pos, perf_status, perf_rollback_yn
       FROM loan_cases
       WHERE agent_id = $1 AND 'bkt' || bkt::text = $2
       UNION ALL
-      SELECT pos, status, rollback_yn
+      SELECT pos, perf_status, perf_rollback_yn
       FROM bkt_cases
       WHERE agent_id = $1 AND LOWER(REPLACE(case_category, ' ', '')) = $2
     ) combined
@@ -5000,11 +4994,11 @@ app.get("/api/admin/daily-report", requireAdmin, async (req: Request, res: Respo
               COALESCE(SUM(pos::numeric), 0)    AS paid_amount
        FROM (
          SELECT agent_id, pos, feedback_date FROM loan_cases
-         WHERE status = 'Paid'
+         WHERE perf_status = 'Paid'
            AND DATE(feedback_date AT TIME ZONE 'Asia/Kolkata') = $1
          UNION ALL
          SELECT agent_id, pos, feedback_date FROM bkt_cases
-         WHERE status = 'Paid'
+         WHERE perf_status = 'Paid'
            AND DATE(feedback_date AT TIME ZONE 'Asia/Kolkata') = $1
        ) t
        GROUP BY agent_id`,
@@ -5074,9 +5068,9 @@ app.get("/api/admin/daily-report", requireAdmin, async (req: Request, res: Respo
     const perfResult = await storage.query(
       `SELECT fa.id,
          COUNT(lc.id)::int                                      AS total,
-         COUNT(lc.id) FILTER (WHERE lc.status='Paid')::int     AS paid,
-         COUNT(lc.id) FILTER (WHERE lc.status='Unpaid')::int   AS "notProcess",
-         COUNT(lc.id) FILTER (WHERE lc.status='PTP')::int      AS ptp
+         COUNT(lc.id) FILTER (WHERE lc.perf_status='Paid')::int     AS paid,
+         COUNT(lc.id) FILTER (WHERE ((lc.status='Unpaid' OR lc.status='Paid') AND lc.perf_status<>'Paid'))::int   AS "notProcess",
+         COUNT(lc.id) FILTER (WHERE lc.status='PTP' AND lc.perf_status<>'Paid')::int      AS ptp
        FROM fos_agents fa
        LEFT JOIN loan_cases lc ON lc.agent_id = fa.id
        WHERE fa.role = 'fos'
