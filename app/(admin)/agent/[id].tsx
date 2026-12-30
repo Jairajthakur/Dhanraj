@@ -302,9 +302,9 @@ export default function AgentDetailScreen() {
 
   const stats = useMemo(() => ({
     total: cases.length || statsData?.total || 0,
-    paid: cases.filter((c: any) => c.status === "Paid").length || statsData?.paid || 0,
-    ptp: cases.filter((c: any) => c.status === "PTP").length || statsData?.ptp || 0,
-    unpaid: cases.filter((c: any) => c.status !== "Paid" && c.status !== "PTP").length || statsData?.notProcess || 0,
+    paid: cases.filter((c: any) => c.perf_status === "Paid").length || statsData?.paid || 0,
+    ptp: cases.filter((c: any) => c.perf_status !== "Paid" && c.status === "PTP").length || statsData?.ptp || 0,
+    unpaid: cases.filter((c: any) => c.perf_status !== "Paid" && c.status !== "PTP").length || statsData?.notProcess || 0,
   }), [cases, statsData]);
 
   // Company breakdown stats
@@ -314,7 +314,7 @@ export default function AgentDetailScreen() {
       const co = c.company_name || "Unknown";
       if (!map[co]) map[co] = { total: 0, paid: 0 };
       map[co].total++;
-      if (c.status === "Paid") map[co].paid++;
+      if (c.perf_status === "Paid") map[co].paid++;
     }
     return map;
   }, [cases]);
