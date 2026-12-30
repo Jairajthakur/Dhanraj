@@ -782,7 +782,7 @@ export async function upsertLoanCase(data: {
     ) VALUES (
       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
       $15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,
-      $32,$33,$34,$35,$26,$31
+      $32,$33,$34,$35,$38,$39
     )
     ON CONFLICT (loan_no) DO UPDATE SET
       agent_id            = EXCLUDED.agent_id,
@@ -843,6 +843,8 @@ export async function upsertLoanCase(data: {
       data.remark || null,
       data.statusProvided ?? true,
       data.rollbackProvided ?? true,
+      data.status || "Unpaid",   // $38 perf_status
+      data.rollbackYn ?? null,   // $39 perf_rollback_yn
     ]
   );
   const row = result.rows[0];
@@ -895,7 +897,7 @@ export async function upsertBktCase(data: any) {
      ) VALUES (
        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
        $15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,
-       $35,$36,$37,COALESCE($32,'Unpaid'),$37
+       $35,$36,$37,$40,$41
      )
      ON CONFLICT (loan_no) DO UPDATE SET
        case_category = EXCLUDED.case_category,
@@ -948,6 +950,7 @@ export async function upsertBktCase(data: any) {
       data.tenor, data.pro, data.status, data.ptpDate || null, data.telecallerPtpDate || null,
       data.recDate ?? 0, data.remark || null, data.rollbackYn ?? null,
       data.statusProvided ?? true, data.rollbackProvided ?? true,
+      data.status || "Unpaid", data.rollbackYn ?? null,   // $40, $41 perf columns
     ]
   );
   return result.rows[0]?.is_new ? "inserted" : "updated";
