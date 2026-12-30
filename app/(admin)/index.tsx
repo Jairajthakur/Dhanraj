@@ -18,12 +18,12 @@ import { useCompanyFilter } from "@/context/CompanyFilterContext";
 function CompanyStatsCard({ cases, companyName }: { cases: any[]; companyName: string }) {
   const filtered = cases.filter((c) => c.company_name === companyName);
   const total  = filtered.length;
-  const paid   = filtered.filter((c) => c.status === "Paid").length;
-  const ptp    = filtered.filter((c) => c.status === "PTP").length;
-  const unpaid = filtered.filter((c) => c.status === "Unpaid" || c.status === "Pending").length;
+  const paid   = filtered.filter((c) => c.perf_status === "Paid").length;
+  const ptp    = filtered.filter((c) => c.perf_status !== "Paid" && c.status === "PTP").length;
+  const unpaid = filtered.filter((c) => c.perf_status !== "Paid" && ["Unpaid", "Pending", "Paid"].includes(c.status)).length;
   const rate   = total > 0 ? ((paid / total) * 100).toFixed(0) : "0";
   const totalPOS = filtered.reduce((s, c) => s + parseFloat(c.pos || 0), 0);
-  const paidPOS  = filtered.filter((c) => c.status === "Paid").reduce((s, c) => s + parseFloat(c.pos || 0), 0);
+  const paidPOS  = filtered.filter((c) => c.perf_status === "Paid").reduce((s, c) => s + parseFloat(c.pos || 0), 0);
   const fmtAmt = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
 
   return (
@@ -119,7 +119,7 @@ function CompanyBreakdownStrip({ cases }: { cases: any[] }) {
       const key = c.company_name || "Unassigned";
       if (!map[key]) map[key] = { total: 0, paid: 0, pos: 0 };
       map[key].total += 1;
-      if (c.status === "Paid") map[key].paid += 1;
+      if (c.perf_status === "Paid") map[key].paid += 1;
       map[key].pos += parseFloat(c.pos || 0);
     }
     return Object.entries(map).sort((a, b) => b[1].total - a[1].total);
